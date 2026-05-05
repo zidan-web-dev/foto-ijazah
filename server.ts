@@ -1,11 +1,8 @@
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { google } from 'googleapis';
 import multer from 'multer';
 import dotenv from 'dotenv';
-import { Readable } from 'stream';
 
 dotenv.config();
 
@@ -29,14 +26,7 @@ async function startServer() {
     res.json({ status: 'ok', time: new Date().toISOString() });
   });
 
-  // Google Sheets & Drive Setup
-  const SCOPES = [
-    'https://www.googleapis.com/auth/spreadsheets',
-    'https://www.googleapis.com/auth/drive.file'
-  ];
-
   const GAS_URL = process.env.GAS_URL || "https://script.google.com/macros/s/AKfycbxX7neSHURA19qT23PAZdJq_uesgduzODeikKBf1KVxmdvPyGDZPWEZ_HBSUoWVNbw/exec";
-
   const upload = multer({ storage: multer.memoryStorage() });
 
   // API Routes
@@ -62,7 +52,7 @@ async function startServer() {
         console.error('GAS Response was not JSON:', text);
         res.status(500).json({ 
           success: false, 
-          message: 'GAS mengembalikan format non-JSON (HTML). Pastikan Deployment Apps Script sudah diatur ke "Anyone" dan URL sudah benar.' 
+          message: 'GAS mengembalikan format non-JSON. Periksa URL Apps Script Anda.' 
         });
       }
     } catch (error: any) {
@@ -106,34 +96,32 @@ async function startServer() {
     }
   });
 
-  // Catch-all for failed API routes
+  // Catch-all for API 404
   app.all('/api/*', (req, res) => {
-    console.log(`404 API Route: ${req.method} ${req.url}`);
-    res.status(404).json({ 
-      success: false, 
-      message: `API Route not found: ${req.method} ${req.url}` 
-    });
+    res.status(404).json({ success: false, message: `Route ${req.url} not found` });
   });
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== 'production' && process.env.VITE_DEV !== 'false') {
-    console.log('Starting in DEVELOPMENT mode with Vite middleware');
+    console.log('Starting in DEVELOPMENT mode');
+    // Dynamic import to avoid loading vite in production
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    console.log('Starting in PRODUCTION mode serving static files');
+    console.log('Starting in PRODUCTION mode');
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
-      // In production, serve index.html for all non-API routes
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  if (process.env.NODE_ENV !== 'production' || process.env.VERCEL !== '1') {
+  // Local server start
+  if (process.env.VITE_DEV !== 'false' && (process.env.NODE_ENV !== 'production' || !process.env.VERCEL)) {
     app.listen(PORT, '0.0.0.0', () => {
       console.log(`Server running on http://localhost:${PORT}`);
     });
@@ -142,15 +130,10 @@ async function startServer() {
   return app;
 }
 
-export const app = startServer().catch(err => {
-  console.error('Failed to start server:', err);
-  // Do not exit in serverless environment
-  if (process.env.VERCEL !== '1') process.exit(1);
-});
+// Export for Vercel
+const appPromise = startServer();
 
-// Vercel Entry Point
 export default async (req: any, res: any) => {
-  const server = await app;
-  if (!server) return res.status(500).send('Server failed to start');
-  return server(req, res);
+  const app = await appPromise;
+  return app(req, res);
 };
